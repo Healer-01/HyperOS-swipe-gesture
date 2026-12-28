@@ -1,5 +1,6 @@
 package com.healer.hyperos.swipegesture.hook
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.BlurMaskFilter
@@ -25,6 +26,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import com.healer.hyperos.swipegesture.ipc.CandidateApp
 import com.healer.hyperos.swipegesture.ipc.OverlayShowPayload
+import com.healer.hyperos.swipegesture.policy.DisplayGestureGeometry
 import com.healer.hyperos.swipegesture.policy.OverlayMaterial
 import com.healer.hyperos.swipegesture.policy.OverlayThemeMode
 import com.healer.hyperos.swipegesture.policy.SwitchMode
@@ -64,6 +66,7 @@ internal class OppositeEdgeCapsuleView(
     }
 
     private val density = context.resources.displayMetrics.density
+        .takeIf { it.isFinite() && it > 0f } ?: 1f
     private val displayedCandidates = if (payload.mode == SwitchMode.QUICK_PREVIOUS) {
         payload.candidates.take(1)
     } else {
@@ -74,18 +77,17 @@ internal class OppositeEdgeCapsuleView(
         wm?.maximumWindowMetrics?.bounds?.height()
     }.getOrNull()?.takeIf { it > 0 } ?: context.resources.displayMetrics.heightPixels
 
-    private val scale: Float = run {
-        val rawScale = payload.scale.coerceIn(0.7f, 1.4f)
-        val count = displayedCandidates.size.coerceAtLeast(1)
-        val baseHeightPx = (60f + count * 46f + (count - 1) * 7f) * density
-        val maxHeightPx = (fullDisplayHeightPx * 0.84f).coerceAtLeast(120f)
-        minOf(rawScale, maxHeightPx / baseHeightPx).coerceAtLeast(0.55f)
-    }
+    private val scale: Float = DisplayGestureGeometry.computeEffectiveOverlayScale(
+        requestedScale = payload.scale,
+        candidateCount = displayedCandidates.size,
+        displayHeightPx = fullDisplayHeightPx,
+        density = density,
+    )
 
     val effectiveScale: Float
         get() = scale
-    private val slotSizePx = dp(46f)
-    private val slotGapPx = dp(7f)
+    private val slotSizePx = dp(DisplayGestureGeometry.CAPSULE_SLOT_SIZE_DP)
+    private val slotGapPx = dp(DisplayGestureGeometry.CAPSULE_SLOT_GAP_DP)
     private val capsulePadHPx = dp(8f)
     private val capsulePadVPx = dp(8f)
     private val edgePadPx = dp(15f)
@@ -195,7 +197,9 @@ internal class OppositeEdgeCapsuleView(
         capsuleColumn.liveBlurActive = materialResult.liveBlurActive
         appliedMaterialSummary = materialResult.summary
 
-        addView(capsuleColumn, LayoutParams(capsuleWidthPx, capsuleHeightPx, Gravity.TOP or Gravity.START))
+        @SuppressLint("RtlHardcoded")
+        val columnLp = LayoutParams(capsuleWidthPx, capsuleHeightPx, Gravity.TOP or Gravity.LEFT)
+        addView(capsuleColumn, columnLp)
         applySelectionVisuals()
     }
 

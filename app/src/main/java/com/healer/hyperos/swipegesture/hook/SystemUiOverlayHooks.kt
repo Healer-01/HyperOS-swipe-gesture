@@ -1,5 +1,6 @@
 package com.healer.hyperos.swipegesture.hook
 
+import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -19,6 +20,7 @@ import com.healer.hyperos.swipegesture.ipc.OverlayBinderHost
 import com.healer.hyperos.swipegesture.ipc.OverlayChannelContract
 import com.healer.hyperos.swipegesture.ipc.OverlayShowPayload
 import com.healer.hyperos.swipegesture.ipc.SystemServerControlClient
+import com.healer.hyperos.swipegesture.policy.DisplayGestureGeometry
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Field
@@ -213,10 +215,18 @@ internal object SystemUiOverlayHooks {
             val displayBounds = runCatching { wm.maximumWindowMetrics.bounds }.getOrNull()
             val screenWidth = displayBounds?.width()?.takeIf { it > 0 } ?: ctx.resources.displayMetrics.widthPixels
             val screenHeight = displayBounds?.height()?.takeIf { it > 0 } ?: ctx.resources.displayMetrics.heightPixels
+            val density = ctx.resources.displayMetrics.density
 
-            val marginX = ((screenWidth * 0.036f * effectivePayload.scale).toInt().coerceAtLeast(12) - view.edgeInsetOffsetPx)
-                .coerceAtLeast(0)
-            val marginY = (screenHeight * 0.03f).toInt()
+            val marginX = DisplayGestureGeometry.computeOverlayMarginX(
+                screenWidth = screenWidth,
+                density = density,
+                scale = view.effectiveScale,
+                edgeInsetOffsetPx = view.edgeInsetOffsetPx,
+            )
+            val marginY = DisplayGestureGeometry.computeOverlayMarginY(
+                screenHeight = screenHeight,
+                density = density,
+            )
             val windowWidth = view.estimatedWidthPx
             val windowHeight = view.estimatedHeightPx
             val topY = (effectivePayload.anchorRawY.toInt() - windowHeight / 2)
@@ -255,6 +265,7 @@ internal object SystemUiOverlayHooks {
         }
     }
 
+    @SuppressLint("RtlHardcoded")
     private fun buildOverlayLayoutParams(
         windowType: Int,
         widthPx: Int,
@@ -272,10 +283,11 @@ internal object SystemUiOverlayHooks {
             WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
         PixelFormat.TRANSLUCENT,
     ).apply {
+        // Always anchor to the physical opposite screen edge (independent of RTL layout direction).
         gravity = if (fromLeft) {
-            Gravity.END or Gravity.TOP
+            Gravity.RIGHT or Gravity.TOP
         } else {
-            Gravity.START or Gravity.TOP
+            Gravity.LEFT or Gravity.TOP
         }
         x = marginX
         y = topY
@@ -339,6 +351,7 @@ internal object SystemUiOverlayHooks {
     }
 
     @Suppress("DEPRECATION")
+    @SuppressLint("MissingPermission") // Runs inside com.android.systemui, not the module app.
     private fun performHaptic(context: Context, heavy: Boolean) {
         runCatching {
             val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
@@ -363,13 +376,19 @@ internal object SystemUiOverlayHooks {
         private val keyguardOccluded: Field?,
         private val dozing: Field?,
         private val dreaming: Field?,
+        private val isOnOrGoingToDream: Field?,
     ) {
         fun isGestureBlocked(state: Any): Boolean {
             if (readBool(controlCenterExpanded, state)) return true
             if (readBool(qsExpanded, state)) return true
             if (readBool(shadeOrQsExpanded, state)) return true
             if (readBool(bouncerShowing, state)) return true
-            if (readBool(dozing, state) || readBool(dreaming, state)) return true
+            if (readBool(dozing, state) ||
+                readBool(dreaming, state) ||
+                readBool(isOnOrGoingToDream, state)
+            ) {
+                return true
+            }
             val kgShowing = readBool(keyguardShowing, state)
             val kgOccluded = readBool(keyguardOccluded, state)
             return kgShowing && !kgOccluded
@@ -394,6 +413,7 @@ internal object SystemUiOverlayHooks {
                     keyguardOccluded = field("keyguardOccluded"),
                     dozing = field("dozing"),
                     dreaming = field("dreaming"),
+                    isOnOrGoingToDream = field("isOnOrGoingToDream"),
                 )
             }
         }

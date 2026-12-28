@@ -2,7 +2,7 @@
 
 适用于 **HyperOS 4（Android 17 / SDK 37）** 的现代 **LSPosed 模块**（基于 `libxposed` API 102），提供「屏幕边缘侧滑悬停」快速呼出多应用悬浮胶囊或一键切换上一个应用的能力，同时保证**零 `system_server` 重启风险**与**零系统侧滑返回穿透**。
 
-> 已在 **小米 17（`OS4.0.6.0.XPCCNXM`，Android 17 / SDK 37）** 实机验证通过：完整落地 `system_server` 输入监控与三层返回拦截、`com.android.systemui` 特权悬浮宿主、HyperOS 4 原生柔光玻璃 / 高级磨砂双材质与系统音量条同款 G2 平滑圆角菜单（架构与逆向细节详见 [DESIGN.md](./DESIGN.md)）。
+> 已在 **小米 17（`OS4.0.6.0.XPCCNXM`，Android 17 / SDK 37）** 实机验证通过，并针对 **小米平板 8 Pro（`piano` / `OS4.0.6.0.XPYCNXM`）** 完成只读系统链路校验与统一手机/平板适配：支持触控/手写笔/鼠标输入、宽屏横竖屏几何自适应与对侧边缘悬浮胶囊（架构与逆向细节详见 [DESIGN.md](./DESIGN.md)）。
 
 ## 核心特性
 

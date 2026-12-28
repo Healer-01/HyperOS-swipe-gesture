@@ -290,7 +290,7 @@ private fun GestureTriggerCard(settings: SwipeGestureSettings) {
                 SettingsRepository.update { it.copy(enabled = checked) }
             },
             title = "启用侧滑悬停切应用",
-            summary = "快速侧滑保持系统原生返回，滑过距离并停顿后接管并屏蔽返回",
+            summary = "支持触控、手写笔与鼠标；快速侧滑保持原生返回，滑过距离并停顿后接管并屏蔽返回（宽屏/平板自动适配触发距离）",
         )
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
@@ -753,7 +753,7 @@ private fun BlacklistEntryCard(
         SuperArrow(
             title = "切换列表过滤黑名单",
             summary = if (blacklistCount == 0) {
-                "未排除任何应用（桌面与小窗默认自动排除）"
+                "未排除任何应用（桌面、小窗与画中画默认自动排除）"
             } else {
                 "已排除 $blacklistCount 个应用，不出现在侧滑切换列表中"
             },

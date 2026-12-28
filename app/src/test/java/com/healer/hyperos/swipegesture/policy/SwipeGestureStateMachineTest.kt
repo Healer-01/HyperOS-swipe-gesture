@@ -204,4 +204,88 @@ class SwipeGestureStateMachineTest {
             sm.onMove(245f, 1370f, defaultSettings),
         )
     }
+
+    @Test
+    fun tabletLandscapeUsesCappedHorizontalThresholdAndOppositeEdgeTracking() {
+        val sm = SwipeGestureStateMachine()
+        val tabletSettings = SwipeGestureSettings() // default 22% slide, 6.5% step
+        val density = 2.75f
+        val edgeInset = DisplayGestureGeometry.edgeInsetPx(density) // 77px
+
+        // Pad 8 Pro landscape: 3200x2136 @ 2.75.
+        // Capped slide reference width = 440 * 2.75 = 1210px -> threshold = 1210 * 0.22 = 266.2px.
+        assertTrue(sm.onDown(20f, 1000f, 3200, 2136, edgeInset, tabletSettings, density))
+        // 250px inward is below 266.2px -> still tracking.
+        assertEquals(SwipeGestureStateMachine.Action.None, sm.onMove(270f, 1000f, tabletSettings))
+        // 270px inward exceeds 266.2px (instead of unreachable 704px!) -> arms pause.
+        assertEquals(
+            SwipeGestureStateMachine.Action.ArmPause(fromLeft = true, anchorY = 1000f),
+            sm.onMove(290f, 1000f, tabletSettings),
+        )
+
+        assertEquals(
+            SwipeGestureStateMachine.Action.ActivateSwitcher(fromLeft = true, anchorY = 1000f),
+            sm.onPauseElapsed(availableCandidates = 3),
+        )
+
+        // Hysteresis cancel threshold = 266.2 * 0.65 = 173.03px.
+        // At x=220 (inward 200px >= 173.03px) -> stays active.
+        assertEquals(SwipeGestureStateMachine.Action.None, sm.onMove(220f, 1000f, tabletSettings))
+
+        // Vertical step = 2136 * 0.065 = 138.84px -> moving +145px selects index 1.
+        assertEquals(
+            SwipeGestureStateMachine.Action.UpdateSelection(selectedIndex = 1, hitBoundary = false),
+            sm.onMove(220f, 1145f, tabletSettings),
+        )
+
+        // Sliding back below 173.03px cancels while keeping back suppressed.
+        assertEquals(
+            SwipeGestureStateMachine.Action.CancelActiveKeepBackSuppressed,
+            sm.onMove(150f, 1145f, tabletSettings),
+        )
+        assertTrue(sm.isBackSuppressionLatched)
+    }
+
+    @Test
+    fun tabletPortraitCapsVerticalStepReferenceHeight() {
+        val sm = SwipeGestureStateMachine()
+        val tabletSettings = SwipeGestureSettings() // default 22% slide, 6.5% step
+        val density = 2.75f
+        val edgeInset = DisplayGestureGeometry.edgeInsetPx(density) // 77px
+
+        // Pad 8 Pro portrait: 2136x3200 @ 2.75.
+        // Step reference height capped at 860 * 2.75 = 2365px -> stepPx = 2365 * 0.065 = 153.725px.
+        assertTrue(sm.onDown(2120f, 1600f, 2136, 3200, edgeInset, tabletSettings, density))
+        assertEquals(
+            SwipeGestureStateMachine.Action.ArmPause(fromLeft = false, anchorY = 1600f),
+            sm.onMove(1840f, 1600f, tabletSettings),
+        )
+        sm.onPauseElapsed(availableCandidates = 3)
+
+        // +140px is below 153.7px -> no jump yet.
+        assertEquals(SwipeGestureStateMachine.Action.None, sm.onMove(1840f, 1740f, tabletSettings))
+        // +160px exceeds 153.7px (would have been < 208px without cap!) -> selects index 1.
+        assertEquals(
+            SwipeGestureStateMachine.Action.UpdateSelection(selectedIndex = 1, hitBoundary = false),
+            sm.onMove(1840f, 1760f, tabletSettings),
+        )
+    }
+
+    @Test
+    fun cancellingActiveGestureClearsLatchAndRequestsBoundedGraceWindow() {
+        val sm = SwipeGestureStateMachine()
+        assertTrue(sm.onDown(10f, 1000f, 1000, 2000, 48, defaultSettings))
+        sm.onMove(250f, 1000f, defaultSettings)
+        sm.onPauseElapsed(availableCandidates = 3)
+        assertTrue(sm.isBackSuppressionLatched)
+
+        // Cancelled stream (e.g. interrupted by lock/shade or lost UP recovered on next DOWN)
+        // must reset phase to IDLE (clearing permanent latch) while keeping bounded grace window.
+        assertEquals(
+            SwipeGestureStateMachine.Action.EndGesture(keepBackSuppressionWindow = true),
+            sm.onUpOrCancel(cancelled = true),
+        )
+        assertEquals(SwipeGestureStateMachine.Phase.IDLE, sm.phase)
+        assertFalse(sm.isBackSuppressionLatched)
+    }
 }

@@ -74,6 +74,8 @@ class SwipeGestureStateMachine {
     private var selectionAnchorY: Float = 0f
     private var screenWidth: Int = 0
     private var screenHeight: Int = 0
+    private var slideReferenceWidthPx: Float = 0f
+    private var stepReferenceHeightPx: Float = 0f
     private var candidateCount: Int = 0
 
     fun onDown(
@@ -83,6 +85,7 @@ class SwipeGestureStateMachine {
         screenHeight: Int,
         edgeInsetPx: Int,
         settings: SwipeGestureSettings,
+        density: Float = 0f,
     ): Boolean {
         resetInternal()
         if (!settings.enabled || screenWidth <= 0 || screenHeight <= 0 || edgeInsetPx <= 0) {
@@ -109,6 +112,8 @@ class SwipeGestureStateMachine {
         selectionAnchorY = rawY
         this.screenWidth = screenWidth
         this.screenHeight = screenHeight
+        this.slideReferenceWidthPx = DisplayGestureGeometry.slideReferenceWidthPx(screenWidth, density)
+        this.stepReferenceHeightPx = DisplayGestureGeometry.stepReferenceHeightPx(screenHeight, density)
         return true
     }
 
@@ -119,7 +124,7 @@ class SwipeGestureStateMachine {
     ): Action {
         lastY = rawY
         val inwardDistance = if (fromLeft) rawX - downX else downX - rawX
-        val activateThreshold = screenWidth * settings.slideDistanceRatio
+        val activateThreshold = slideReferenceWidthPx * settings.slideDistanceRatio
 
         return when (phase) {
             Phase.IDLE,
@@ -209,7 +214,7 @@ class SwipeGestureStateMachine {
     }
 
     private fun handleVerticalSelection(rawY: Float, stepRatio: Float): Action {
-        val stepPx = (screenHeight * stepRatio).coerceAtLeast(1f)
+        val stepPx = (stepReferenceHeightPx * stepRatio).coerceAtLeast(1f)
         val deltaY = rawY - selectionAnchorY
         if (abs(deltaY) < stepPx) {
             return Action.None
@@ -237,6 +242,8 @@ class SwipeGestureStateMachine {
         selectionAnchorY = 0f
         screenWidth = 0
         screenHeight = 0
+        slideReferenceWidthPx = 0f
+        stepReferenceHeightPx = 0f
         candidateCount = 0
     }
 

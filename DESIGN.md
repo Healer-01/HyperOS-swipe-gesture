@@ -102,7 +102,20 @@ app/src/main/java/com/healer/hyperos/swipegesture/
 
 ---
 
-## 5. 迭代开发顺序建议
+## 5. 手机 + 平板统一适配结论（小米平板 8 Pro · `OS4.0.6.0.XPYCNXM`）
+
+已对 **小米平板 8 Pro（`piano` / `25091RP04C`，`OS4.0.6.0.XPYCNXM`，Android 17 / SDK 37，`2136x3200` / `3200x2136 @ 440dpi`，`density=2.75`）** 的 `dumpsys` 与系统产物（`services.jar`、`miui-services.jar`、`MiuiSystemUI.apk`）完成只读校验：
+
+- **Hook 签名与链路 100% 对齐**：`WindowManagerService`、`BackNavigationController`、`InputManagerService.injectInputEventToTarget`、`StatusBarManagerService`、`MiuiGestureMonitor`、`MiuiGestureEventDispatcher`、`NotificationShadeWindowControllerImpl` / `NotificationShadeWindowState` 与 `MiuiSystemUI.apk` 全套 `miuix` 材质/平滑圆角类签名完全一致；`[Gesture Monitor] miui-gesture` 位于 `GestureStubLeft`/`Right`（`57px`）之上且转发全部 `SOURCE_CLASS_POINTER` 指针事件。
+- **输入源放行与多设备隔离（`PointerInputPolicy`）**：统一放行触控（`SOURCE_TOUCHSCREEN`）、手写笔（`SOURCE_STYLUS` / `SOURCE_BLUETOOTH_STYLUS`）及鼠标/键盘触控板（`SOURCE_MOUSE`，仅限主按键按下，拦截右键/中键/侧键防误触），同时过滤键盘触控板双指滚动/多指手势/双指缩放（`CLASSIFICATION_TWO_FINGER_SWIPE` / `MULTI_FINGER_SWIPE` / `PINCH`）与手掌误触（`TOOL_TYPE_PALM`）；按 `(deviceId, downTime)` 锁定当前手势输入流，避免另一输入设备或被拦截的鼠标右键松手干扰进行中的侧滑切换。
+- **宽屏/平板几何自适应（`DisplayGestureGeometry`）**：
+  - 始终保持**对侧边缘**悬浮定位（物理 `Gravity.RIGHT` / `Gravity.LEFT`）。
+  - 对水平滑动参考宽设上限 `440dp`、垂直切项参考高设上限 `860dp`，确保**小米 17 竖屏（`375dp x 817dp`）1:1 保持原像素手感**，同时小米平板 8 Pro 横竖屏默认内滑触发距离稳定在 `266px`（`96.8dp`）、切项步距稳定在 `50.5–55.9dp`、对侧边缘留白稳定在 `~16dp`。
+- **平板多窗任务过滤（`RecentTaskFilter`）**：补充排除画中画（`WINDOWING_MODE_PINNED`）、外部显示器任务（`displayId`）与分屏可见伴随窗（`WINDOWING_MODE_MULTI_WINDOW && isVisible`），修正小窗/画中画悬停在全屏应用之上时的前景包名识别；在工作台/PC 模式（全自由窗、无全屏应用）下自动回退允许在非画中画自由窗应用间切换。
+
+---
+
+## 6. 迭代开发顺序建议
 
 1. **Phase 1（本地逆向对齐）**：运行 `scripts/dump_hyperos4_readonly.ps1`，必要时只读 `adb pull` 对应 `services.jar` / `miui-services.jar` / `MiuiSystemUI.apk`（或 `oat/arm64/*.vdex`），确认检查点 A–D 的精确类与方法签名。
 2. **Phase 2（`system_server` 零穿透闭环）**：接入验证后的输入通道与多层返回取消/屏蔽链路，开启「详细手势诊断日志」实机测试：

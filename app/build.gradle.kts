@@ -15,8 +15,8 @@ android {
         applicationId = "com.healer.hyperos.swipegesture"
         minSdk = 33
         targetSdk = 35
-        versionCode = 10002
-        versionName = "1.0.1"
+        versionCode = 10003
+        versionName = "1.0.2"
     }
 
     val signingProps = Properties().apply {

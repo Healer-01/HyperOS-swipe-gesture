@@ -7,7 +7,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.res.Configuration
 import android.graphics.Point
 import android.hardware.display.DisplayManager
 import android.os.Binder
@@ -19,9 +18,9 @@ import android.os.IInterface
 import android.os.Looper
 import android.os.Parcel
 import android.os.SystemClock
+import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
-import android.view.InputDevice
 import android.view.InputEvent
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -30,6 +29,9 @@ import com.healer.hyperos.swipegesture.ipc.OverlayBinderClient
 import com.healer.hyperos.swipegesture.ipc.OverlayChannelContract
 import com.healer.hyperos.swipegesture.ipc.OverlayShowPayload
 import com.healer.hyperos.swipegesture.ipc.SystemServerControlHost
+import com.healer.hyperos.swipegesture.policy.DisplayGestureGeometry
+import com.healer.hyperos.swipegesture.policy.PointerInputPolicy
+import com.healer.hyperos.swipegesture.policy.RecentTaskFilter
 import com.healer.hyperos.swipegesture.policy.SwipeGestureSettings
 import com.healer.hyperos.swipegesture.policy.SwipeGestureStateMachine
 import com.healer.hyperos.swipegesture.policy.SwitchMode
@@ -38,11 +40,9 @@ import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
-import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.roundToInt
 
 /**
  * Ultra-thin `system_server` controller verified against Xiaomi 17 HyperOS 4.0.6.0 (`SDK 37`).
@@ -62,11 +62,7 @@ import kotlin.math.roundToInt
 internal object SystemServerGestureHooks {
 
     private const val TAG = SwipeGestureModuleEntry.TAG
-    private const val WINDOWING_MODE_FREEFORM = 5
-    private const val WINDOWING_MODE_PC_FREEFORM = 100
     private const val POST_UP_BACK_SUPPRESSION_GRACE_MS = 450L
-    private const val MIN_EDGE_INSET_PX = 68
-    private const val EDGE_INSET_DP = 28f
 
     private val installed = AtomicBoolean(false)
     private val monitorInstalled = AtomicBoolean(false)
@@ -78,6 +74,10 @@ internal object SystemServerGestureHooks {
     }
 
     private val stateMachine = SwipeGestureStateMachine()
+    private val activeStream = PointerInputPolicy.StreamTracker()
+    private val motionEventDisplayIdMethod: Method? by lazy {
+        runCatching { MotionEvent::class.java.getMethod("getDisplayId") }.getOrNull()
+    }
 
     @Volatile
     private var moduleRef: XposedModule? = null
@@ -137,6 +137,7 @@ internal object SystemServerGestureHooks {
     private var cachedScreenWidth: Int = 1220
     private var cachedScreenHeight: Int = 2656
     private var cachedDensity: Float = 3.25f
+    private var cachedDisplayId: Int = Display.DEFAULT_DISPLAY
 
     private val systemControlHost = SystemServerControlHost(
         allowedUidProvider = { resolveSystemUiUid() },
@@ -412,9 +413,7 @@ internal object SystemServerGestureHooks {
     }
 
     private fun onMonitorMotionEvent(context: Context, event: MotionEvent) {
-        if ((event.source and InputDevice.SOURCE_TOUCHSCREEN) == 0 &&
-            event.source != InputDevice.SOURCE_UNKNOWN
-        ) {
+        if (!PointerInputPolicy.isAllowedSource(event.source)) {
             return
         }
 
@@ -424,12 +423,32 @@ internal object SystemServerGestureHooks {
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                val toolType = if (event.pointerCount > 0) {
+                    event.getToolType(0)
+                } else {
+                    MotionEvent.TOOL_TYPE_UNKNOWN
+                }
+                if (!PointerInputPolicy.isAllowedDownEvent(
+                        source = event.source,
+                        buttonState = event.buttonState,
+                        classification = event.classification,
+                        toolType = toolType,
+                    )
+                ) {
+                    return
+                }
+                val displayId = readEventDisplayId(event)
+                // Overlay host and MiuiGestureMonitor currently bind to the default display.
+                // Ignore secondary/external display touches to avoid cross-display metric/overlay mixups.
+                if (displayId != Display.DEFAULT_DISPLAY) {
+                    return
+                }
                 RuntimeSettingsHolder.ensureBound(moduleRef)
-                refreshDisplayMetrics(context)
-                val edgeInsetPx = maxOf(MIN_EDGE_INSET_PX, (EDGE_INSET_DP * cachedDensity).roundToInt())
+                refreshDisplayMetrics(context, displayId)
+                val edgeInsetPx = DisplayGestureGeometry.edgeInsetPx(cachedDensity)
                 gestureSeq.incrementAndGet()
                 prefetchedResult = null
-                handlePointerDown(
+                val tracking = handlePointerDown(
                     context = context,
                     handler = handler,
                     rawX = event.rawX,
@@ -437,16 +456,40 @@ internal object SystemServerGestureHooks {
                     screenWidth = cachedScreenWidth,
                     screenHeight = cachedScreenHeight,
                     edgeInsetPx = edgeInsetPx,
+                    density = cachedDensity,
+                    source = event.source,
                 )
+                if (tracking) {
+                    activeStream.begin(event.deviceId, event.downTime)
+                } else {
+                    activeStream.clear()
+                }
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                if (!activeStream.matches(event.deviceId, event.downTime)) return
+                activeStream.clear()
                 gestureSeq.incrementAndGet()
                 prefetchedResult = null
                 handleMultiTouchPointerDown(handler)
             }
 
             MotionEvent.ACTION_MOVE -> {
+                if (!activeStream.matches(event.deviceId, event.downTime)) return
+                val toolType = if (event.pointerCount > 0) {
+                    event.getToolType(0)
+                } else {
+                    MotionEvent.TOOL_TYPE_UNKNOWN
+                }
+                if (!PointerInputPolicy.isAllowedClassification(event.classification) ||
+                    !PointerInputPolicy.isAllowedToolType(toolType)
+                ) {
+                    activeStream.clear()
+                    gestureSeq.incrementAndGet()
+                    prefetchedResult = null
+                    handlePointerUpOrCancel(context = context, handler = handler, cancelled = true)
+                    return
+                }
                 handlePointerMove(
                     context = context,
                     handler = handler,
@@ -456,12 +499,16 @@ internal object SystemServerGestureHooks {
             }
 
             MotionEvent.ACTION_UP -> {
+                if (!activeStream.matches(event.deviceId, event.downTime)) return
+                activeStream.clear()
                 gestureSeq.incrementAndGet()
                 prefetchedResult = null
                 handlePointerUpOrCancel(context = context, handler = handler, cancelled = false)
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                if (!activeStream.matches(event.deviceId, event.downTime)) return
+                activeStream.clear()
                 gestureSeq.incrementAndGet()
                 prefetchedResult = null
                 handlePointerUpOrCancel(context = context, handler = handler, cancelled = true)
@@ -511,14 +558,25 @@ internal object SystemServerGestureHooks {
         screenWidth: Int,
         screenHeight: Int,
         edgeInsetPx: Int,
-    ) {
+        density: Float = cachedDensity,
+        source: Int = 0,
+    ): Boolean {
         ensureOverlayHostReceiver(context)
         cancelPendingPause(handler)
+        if (stateMachine.phase != SwipeGestureStateMachine.Phase.IDLE) {
+            val abortAction = stateMachine.onUpOrCancel(cancelled = true)
+            if (abortAction is SwipeGestureStateMachine.Action.EndGesture &&
+                abortAction.keepBackSuppressionWindow
+            ) {
+                extendBackSuppression(SystemClock.uptimeMillis() + POST_UP_BACK_SUPPRESSION_GRACE_MS)
+                overlayClient?.hide(cancelled = true)
+            }
+        }
         activeCandidates = emptyList()
 
         val settings = RuntimeSettingsHolder.refresh()
         if (!settings.enabled || isSystemUiBlockingGesture(context)) {
-            return
+            return false
         }
 
         val tracking = stateMachine.onDown(
@@ -528,13 +586,15 @@ internal object SystemServerGestureHooks {
             screenHeight = screenHeight,
             edgeInsetPx = edgeInsetPx,
             settings = settings,
+            density = density,
         )
         if (tracking) {
             logTrace {
                 "Edge DOWN tracked rawX=$rawX rawY=$rawY fromLeft=${stateMachine.fromLeft} " +
-                    "screen=${screenWidth}x$screenHeight"
+                    "screen=${screenWidth}x$screenHeight density=$density source=0x${source.toString(16)}"
             }
         }
+        return tracking
     }
 
     fun handlePointerMove(
@@ -578,8 +638,8 @@ internal object SystemServerGestureHooks {
         val action = stateMachine.onPointerDown()
         if (action is SwipeGestureStateMachine.Action.EndGesture && action.keepBackSuppressionWindow) {
             extendBackSuppression(SystemClock.uptimeMillis() + POST_UP_BACK_SUPPRESSION_GRACE_MS)
+            overlayClient?.hide(cancelled = true)
         }
-        overlayClient?.hide(cancelled = true)
         activeCandidates = emptyList()
     }
 
@@ -608,10 +668,10 @@ internal object SystemServerGestureHooks {
                     extendBackSuppression(
                         SystemClock.uptimeMillis() + POST_UP_BACK_SUPPRESSION_GRACE_MS,
                     )
+                    overlayClient?.hide(cancelled = true)
                 } else {
                     extendBackSuppression(0L)
                 }
-                overlayClient?.hide(cancelled = true)
             }
 
             else -> Unit
@@ -770,17 +830,30 @@ internal object SystemServerGestureHooks {
         }
     }
 
-    private fun refreshDisplayMetrics(context: Context) {
+    private fun refreshDisplayMetrics(context: Context, displayId: Int) {
+        cachedDisplayId = displayId
         runCatching {
             val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-            val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+            val display = dm?.getDisplay(displayId) ?: dm?.getDisplay(Display.DEFAULT_DISPLAY)
             if (display != null) {
-                val size = Point()
+                val metrics = DisplayMetrics()
                 @Suppress("DEPRECATION")
-                display.getRealSize(size)
-                if (size.x > 0 && size.y > 0) {
-                    cachedScreenWidth = size.x
-                    cachedScreenHeight = size.y
+                display.getRealMetrics(metrics)
+                if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
+                    cachedScreenWidth = metrics.widthPixels
+                    cachedScreenHeight = metrics.heightPixels
+                } else {
+                    val size = Point()
+                    @Suppress("DEPRECATION")
+                    display.getRealSize(size)
+                    if (size.x > 0 && size.y > 0) {
+                        cachedScreenWidth = size.x
+                        cachedScreenHeight = size.y
+                    }
+                }
+                if (metrics.density > 0f) {
+                    cachedDensity = metrics.density
+                    return@runCatching
                 }
             }
             val resDm = context.resources.displayMetrics
@@ -789,6 +862,12 @@ internal object SystemServerGestureHooks {
             }
         }
     }
+
+    private fun readEventDisplayId(event: MotionEvent): Int = runCatching {
+        val method = motionEventDisplayIdMethod ?: return@runCatching Display.DEFAULT_DISPLAY
+        val id = method.invoke(event) as? Int ?: Display.DEFAULT_DISPLAY
+        if (id >= 0) id else Display.DEFAULT_DISPLAY
+    }.getOrDefault(Display.DEFAULT_DISPLAY)
 
     private fun resolveSystemUiUid(): Int {
         val existing = systemUiUid
@@ -809,31 +888,37 @@ internal object SystemServerGestureHooks {
         if (maxCount <= 0) return emptyList()
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             ?: return emptyList()
-        val result = ArrayList<CandidateApp>(maxCount)
 
         @Suppress("DEPRECATION")
         val tasks = runCatching { am.getRunningTasks(24) }.getOrNull().orEmpty()
         if (tasks.size < 2) return emptyList()
 
-        val foregroundPkg = tasks.firstOrNull()?.baseActivity?.packageName
-
-        for (i in 1 until tasks.size) {
-            if (result.size >= maxCount) break
-            val task = tasks[i]
-            val base = task.baseActivity ?: continue
-            val pkg = base.packageName
-            if (pkg == foregroundPkg) continue
-            if (pkg == SwipeGestureModuleEntry.PKG_LAUNCHER) continue
-            if (pkg == SwipeGestureModuleEntry.PKG_SYSTEM_UI || pkg == "android") continue
-            if (pkg in blacklist) continue
-            if (isFloatingOrMiniWindow(task)) continue
-            if (result.any { it.packageName == pkg }) continue
-
-            result.add(CandidateApp(taskId = task.taskId, packageName = pkg, label = ""))
+        val snapshots = tasks.mapNotNull { task ->
+            val base = task.baseActivity ?: return@mapNotNull null
+            RecentTaskFilter.TaskSnapshot(
+                taskId = task.taskId,
+                packageName = base.packageName,
+                className = base.className.orEmpty(),
+                windowingMode = TaskInfoReflection.readWindowingMode(task),
+                isMiniWindowFlag = TaskInfoReflection.readBooleanFlag(task, "isMiniWindow") ||
+                    TaskInfoReflection.readBooleanFlag(task, "mIsMiniWindow"),
+                isFreeformFlag = TaskInfoReflection.readBooleanFlag(task, "inFreeformMode"),
+                displayId = TaskInfoReflection.readIntField(task, "displayId", -1),
+                isVisible = runCatching { task.isVisible }.getOrDefault(false),
+            )
         }
-        return result
+
+        return RecentTaskFilter.selectCandidates(
+            tasks = snapshots,
+            blacklist = blacklist,
+            maxCount = maxCount,
+            launcherPackage = SwipeGestureModuleEntry.PKG_LAUNCHER,
+            systemUiPackage = SwipeGestureModuleEntry.PKG_SYSTEM_UI,
+            targetDisplayId = cachedDisplayId,
+        )
     }
 
+    @SuppressLint("MissingPermission") // Runs inside system_server (UID 1000), not the module app.
     private fun moveTaskToFrontAsync(context: Context, taskId: Int) {
         workerExecutor.execute {
             runCatching {
@@ -845,52 +930,8 @@ internal object SystemServerGestureHooks {
         }
     }
 
-    private fun isFloatingOrMiniWindow(task: ActivityManager.RunningTaskInfo): Boolean {
-        val mode = readWindowingMode(task)
-        if (mode == WINDOWING_MODE_FREEFORM || mode == WINDOWING_MODE_PC_FREEFORM) return true
-
-        if (readBooleanField(task, "isMiniWindow") ||
-            readBooleanField(task, "mIsMiniWindow") ||
-            readBooleanField(task, "inFreeformMode")
-        ) {
-            return true
-        }
-
-        val className = task.baseActivity?.className?.lowercase(Locale.ROOT).orEmpty()
-        return className.contains("miniwindow") || className.contains("freeform")
-    }
-
-    private fun readWindowingMode(task: ActivityManager.RunningTaskInfo): Int {
-        runCatching {
-            val configField = findField(task.javaClass, "configuration")
-            val config = configField?.get(task) as? Configuration ?: return@runCatching
-            val winConfig = config.javaClass.getMethod("getWindowConfiguration").invoke(config)
-                ?: return@runCatching
-            val mode = winConfig.javaClass.getMethod("getWindowingMode").invoke(winConfig) as? Int
-            if (mode != null) return mode
-        }
-        runCatching {
-            val modeField = findField(task.javaClass, "windowingMode")
-            if (modeField != null) return modeField.getInt(task)
-        }
-        return 1
-    }
-
-    private fun readBooleanField(target: Any, name: String): Boolean = runCatching {
-        findField(target.javaClass, name)?.getBoolean(target) ?: false
-    }.getOrDefault(false)
-
-    private fun findField(type: Class<*>, name: String): Field? {
-        var current: Class<*>? = type
-        while (current != null) {
-            try {
-                return current.getDeclaredField(name).apply { isAccessible = true }
-            } catch (_: NoSuchFieldException) {
-                current = current.superclass
-            }
-        }
-        return null
-    }
+    private fun findField(type: Class<*>, name: String): Field? =
+        TaskInfoReflection.findField(type, name)
 
     private inline fun logTrace(message: () -> String) {
         if (RuntimeSettingsHolder.current.diagnosticTraceEnabled) {
